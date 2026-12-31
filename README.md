@@ -1,259 +1,77 @@
-Resizing and Serving images on Google Cloud Storage
-==================================
+# python-gcs-image
 
-Resize your image files on Google Cloud storage with [Images Python API](https://developers.google.com/appengine/docs/python/images/) powered by Google.
+Cloud Storage에 저장된 이미지의 서빙 URL을 발급하는 Flask 서비스다.
+App Engine Standard의 Python 3.14 런타임에서 실행된다.
+이 서비스는 URL을 JSON으로 반환하고 Google 이미지 서빙 인프라가 실제 이미지 요청을 처리한다.
 
-### Important note ☢️
+## API
 
-This project runs on the App Engine Python 2.7 Runtime and, even though Python 2.7 is not maintaned anymore, Google has [committed to providing long term support for the App Engine Python 2.7 runtime](https://cloud.google.com/appengine/docs/standard/long-term-support#our_commitment), continuing their _"more than decade-long history of supporting your apps"_.
-
-Still, you need to be aware that:
-> As communities stop maintaining versions of their languages, your app may be exposed to vulnerabilities for which no publicly available fix exists. Thus, continuing to run your app in some App Engine runtimes involves more risk than upgrading to a runtime that has a community supported language.
-
-Also, you should know that if Google ever decides to deprecate any of the APIs used by this project, it will first be announced at their [deprecations page](https://cloud.google.com/appengine/docs/deprecations/).
-
-For more discussions on this topic, please refer to [issue #3](https://github.com/albertcht/python-gcs-image/issues/3).
-
-## Setup
-
-1. Clone this repo.
-
-```
-git clone https://github.com/albertcht/python-gcs-image.git
+```http
+GET /image-url?bucket=example.invalid&image=fixtures%2Fportrait.jpg
 ```
 
-2. Install the requirements. (Flask)
+- `bucket`에는 `gs://`를 제외한 버킷 이름을 넣는다.
+- `image`에는 버킷 안의 객체 이름을 넣는다. 두 값은 각각 쿼리 매개변수로 인코딩한다.
+- [main.py](main.py)는 `/gs/<bucket>/<image>` 경로로 Images API의 `get_serving_url`을 호출한다.
 
-```
-pip install -r requirements.txt -t lib
-```
+성공 응답 예시
 
-3. Deploy to App Engine.
-
-```
-gcloud app deploy
+```json
+{"image_url": "<serving-url>"}
 ```
 
-## Usage
+| HTTP | 조건 | 응답 |
+| --- | --- | --- |
+| 200 | URL 발급 성공 | JSON의 `image_url` |
+| 422 | 필수 인자 누락 또는 빈 값 | JSON의 `error` |
+| 401 | Images API 접근 거부 | JSON의 `error` |
+| 404 | 객체를 찾을 수 없음 | JSON의 `error` |
+| 400 | 이미지 변환 실패 | JSON의 `error` |
+| 405 | POST 요청 | Flask 기본 오류 응답 |
 
-1. Get a serving url from existed file on Google Cloud Storage:
+정확한 오류 문구는 [계약 테스트](tests/test_image_url_contract.py)에서 확인할 수 있다.
 
-```
-curl https://PROJECT_NAME.appspot.com/image-url?bucket=mybuckey&image=image_name.jpg
-```
+## 접근과 데이터 보호
 
-2. It will return a url that looks something like:
+이 핸들러에는 자체 사용자 인증이나 버킷 허용 목록이 없다. 배포 전에 호출자 접근 제어와
+런타임 서비스 계정의 객체 접근 범위를 검토한다. 서빙 URL을 가진 사람이 이미지를 볼 수
+있으므로 URL과 실제 객체 경로를 공개 로그나 이슈에 남기지 않는다.
 
-```
-https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg
-```
+최초 URL 발급 과정에서 객체 읽기 ACL과 메타데이터가 변경될 수 있다.
+단순 상태 점검에는 인자 없는 GET을 사용한다. 이 요청은 422를 반환하며 실제 발급을 수행하지 않는다.
 
-## Reminders
+## 로컬 검증
 
-1. Only one app can "own" the image. As stated in the [documentation](https://developers.google.com/appengine/docs/python/images/functions) for get_serving_url:
+Python 3.14가 설치된 환경에서 저장소 루트를 기준으로 실행한다.
 
-> If you serve images from Google Cloud Storage, you cannot serve an image from two separate apps. Only the first app that calls get_serving_url on the image can get the URL to serve it because that app has obtained ownership of the image.
-
-2. The serving url is inherently public (no support for private serving urls).
-
-## Google Cloud Storage Setup
-
-Note you need to grant **Storage Object Admin** access on your GCS objects to a GAE service account responsible for generating URLs, which looks like:
-
-```
-your-project-id@appspot.gserviceaccount.com
-```
-
-## gsutil Commands for Reference
-
-```
-# Create a new bucket.
-gsutil mb -p <project> gs://<bucket>
-
-# Set the default ACL for objects uploaded to the bucket. Note the below
-# command grants OWNER access to the service account.
-gsutil defacl ch -u account@example.com:O gs://<bucket>
-
-# If using the web uploader you will also need to grant access to the service
-# account to create objects.
-gsutil acl ch -u account@example.com:O gs://<bucket>
-
-# Ensure that the files are set with `public-read` permissions. URLs generated
-# by the images service respect GCS object permissions so if you intend to serve
-# them publicly, they will need to be `public-read`. Adjust the default ACL with
-# the command below.
-gsutil defacl set public-read gs://<bucket>
-
-# Upload assets to the Google Cloud Storage bucket.
-gsutil cp file.jpg gs://<bucket>/<path>/
+```sh
+(
+  set -eu
+  work="$(mktemp -d)"
+  python3.14 -m venv "$work/venv"
+  py="$work/venv/bin/python"
+  "$py" -m pip install -r requirements.txt
+  "$py" -m pip check
+  "$py" -B -m unittest discover -s tests -p 'test_image_url_contract.py' -v
+  "$py" -B -c 'from main import app; r = app.test_client().get("/image-url"); assert r.status_code == 422 and r.is_json'
+)
 ```
 
-## Examples
+계약 테스트는 SDK를 테스트 대역으로 교체한다. 마지막 명령은 별도 프로세스에서
+실제 SDK와 WSGI 초기화를 확인한다. 두 검사 모두 이미지 URL을 발급하지 않는다.
 
-* By default it returns an image of a maximum length of 512px. [(link)](https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg)
+## 배포 시 확인 사항
 
-* By appending the =sXX to the end of it where XX can be any integer in the range of 0–1600 and it will result to scale down the image to longest dimension without affecting the original aspect ratio. [(link =s256)](https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg=s256)
+1. [app.yaml](app.yaml)의 Python 런타임과 Images·Blobstore 번들 서비스 설정을 지원하는
+   Google Cloud CLI를 사용한다. 앱이 시작될 때 Flask에 `wrap_wsgi_app`이 적용되어야 한다.
+2. [.gcloudignore](.gcloudignore)는 루트의 `app.yaml`, `main.py`, [requirements.txt](requirements.txt)만
+   허용한다. 런타임 파일을 추가하면 허용 목록과 실제 업로드 대상을 함께 확인한다.
+3. 대상 프로젝트와 서비스, 복구할 기존 버전을 확인한다. 새 버전 ID를 사용하고
+   `--no-promote`와 `--no-stop-previous-version`을 명시해 기존 트래픽 분배를 유지한다.
+4. 트래픽이 0%인 버전도 버전별 주소로 요청을 받을 수 있다. 요청을 처리한 버전을 확인하고
+   합성 이미지로 기존 URL 표시, 신규 발급, 크기와 크롭 결과를 검증한 뒤 트래픽을 전환한다.
 
-* By appending =sXX-c a cropped version of that image is being returned as a response. [(link =s400-c)](https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg=s400-c)
+## 라이선스
 
-* By appending =pp-br100-rp-s200 the image is smartly cropped, border 100%, format PNG and size is 200. [(link =pp-br100-rp-s200)](https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg=pp-br100-rp-s200)
-
-* By appending =pp-br100-rp-s200 the image is smartly cropped, width 100, height 300, quality 100, format JPG. [(link =w100-h300-c-pp-l100-rj)](https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg=w100-h300-c-pp-l100-rj)
-
-* By appending =s0 (s zero) the original image is being returned without any resize or modification. [(link =s0)](https://lh3.googleusercontent.com/93uhV8K2yHkRuD63KJxlTi7SxjHS8my2emuHmGLZxEmX99_XAjTN3c_2zmKVb3XQ5d8FEkwtgbGjyYpaDQg=s0)
-
-
-## Advanced Parameters
-
-### SIZE / CROP
-
-* **s640** — generates image 640 pixels on largest dimension
-* **s0** — original size image
-* **w100** — generates image 100 pixels wide
-* **h100** — generates image 100 pixels tall
-* **s** (without a value) — stretches image to fit dimensions
-* **c** — crops image to provided dimensions
-* **n** — same as c, but crops from the center
-* **p** — smart square crop, attempts cropping to faces
-* **pp** — alternate smart square crop, does not cut off faces (?)
-* **cc** — generates a circularly cropped image
-* **ci** — square crop to smallest of: width, height, or specified =s parameter
-* **nu** — no-upscaling. Disables resizing an image to larger than its original resolution.
-
-### ROTATION
-
-* **fv** — flip vertically
-* **fh** — flip horizontally
-* **r{90, 180, 270}** — rotates image 90, 180, or 270 degrees clockwise
-
-### IMAGE FORMAT
-
-* **rj** — forces the resulting image to be JPG
-* **rp** — forces the resulting image to be PNG
-* **rw** — forces the resulting image to be WebP
-* **rg** — forces the resulting image to be GIF
-
-* **v{0,1,2,3}** — sets image to a different format option (works with JPG and WebP)
-
-> Forcing PNG, WebP and GIF outputs can work in combination with circular crops for a transparent background. Forcing JPG can be combined with border color to fill in backgrounds in transparent images.
-
-### ANIMATED GIFs
-
-* **rh** — generates an MP4 from the input image
-* **k** — kill animation (generates static image)
-
-### Filters
-
-* **fSoften=1,100,0**: - where 100 can go from 0 to 100 to blur the image
-* **fVignette=1,100,1.4,0,000000** where 100 controls the size of the gradient and 000000 is RRGGBB of the color of the border shadow
-* **fInvert=0,1** inverts the image regardless of the value provided
-* **fbw=0,1** makes the image black and white regardless of the value provided
-
-### MISC.
-
-* **b10** — add a 10px border to image
-* **c0xAARRGGBB** — set border color, eg. =c0xffff0000 for red
-* **d** — adds header to cause browser download
-* **e7** — set cache-control max-age header on response to 7 days
-* **l100** — sets JPEG quality to 100% (1-100)
-* **h** — responds with an HTML page containing the image
-* **g** — responds with XML used by Google's pan/zoom
-
-## Full Reference
-
-```
-int:  s   ==> Size
-int:  w   ==> Width
-bool: c   ==> Crop
-hex:  c   ==> BorderColor
-bool: d   ==> Download
-int:  h   ==> Height
-bool: s   ==> Stretch
-bool: h   ==> Html
-bool: p   ==> SmartCrop
-bool: pa  ==> PreserveAspectRatio
-bool: pd  ==> Pad
-bool: pp  ==> SmartCropNoClip
-bool: pf  ==> SmartCropUseFace
-int:  p   ==> FocalPlane
-bool: n   ==> CenterCrop
-int:  r   ==> Rotate
-bool: r   ==> SkipRefererCheck
-bool: fh  ==> HorizontalFlip
-bool: fv  ==> VerticalFlip
-bool: cc  ==> CircleCrop
-bool: ci  ==> ImageCrop
-bool: o   ==> Overlay
-str:  o   ==> EncodedObjectId
-str:  j   ==> EncodedFrameId
-int:  x   ==> TileX
-int:  y   ==> TileY
-int:  z   ==> TileZoom
-bool: g   ==> TileGeneration
-bool: fg  ==> ForceTileGeneration
-bool: ft  ==> ForceTransformation
-int:  e   ==> ExpirationTime
-str:  f   ==> ImageFilter
-bool: k   ==> KillAnimation
-int:  k   ==> FocusBlur
-bool: u   ==> Unfiltered
-bool: ut  ==> UnfilteredWithTransforms
-bool: i   ==> IncludeMetadata
-bool: ip  ==> IncludePublicMetadata
-bool: a   ==> EsPortraitApprovedOnly
-int:  a   ==> SelectFrameint
-int:  m   ==> VideoFormat
-int:  vb  ==> VideoBegin
-int:  vl  ==> VideoLength
-bool: lf  ==> LooseFaceCrop
-bool: mv  ==> MatchVersion
-bool: id  ==> ImageDigest
-int:  ic  ==> InternalClient
-bool: b   ==> BypassTakedown
-int:  b   ==> BorderSize
-str:  t   ==> Token
-str:  nt0 ==> VersionedToken
-bool: rw  ==> RequestWebp
-bool: rwu ==> RequestWebpUnlessMaybeTransparent
-bool: rwa ==> RequestAnimatedWebp
-bool: nw  ==> NoWebp
-bool: rh  ==> RequestH264
-bool: nc  ==> NoCorrectExifOrientation
-bool: nd  ==> NoDefaultImage
-bool: no  ==> NoOverlay
-str:  q   ==> QueryString
-bool: ns  ==> NoSilhouette
-int:  l   ==> QualityLevel
-int:  v   ==> QualityBucket
-bool: nu  ==> NoUpscale
-bool: rj  ==> RequestJpeg
-bool: rp  ==> RequestPng
-bool: rg  ==> RequestGif
-bool: pg  ==> TilePyramidAsProto
-bool: mo  ==> Monogram
-bool: al  ==> Autoloop
-int:  iv  ==> ImageVersion
-int:  pi  ==> PitchDegrees
-int:  ya  ==> YawDegrees
-int:  ro  ==> RollDegrees
-int:  fo  ==> FovDegrees
-bool: df  ==> DetectFaces
-str:  mm  ==> VideoMultiFormat
-bool: sg  ==> StripGoogleData
-bool: gd  ==> PreserveGoogleData
-bool: fm  ==> ForceMonogram
-int:  ba  ==> Badge
-int:  br  ==> BorderRadius
-hex:  bc  ==> BackgroundColor
-hex:  pc  ==> PadColor
-hex:  sc  ==> SubstitutionColor
-bool: dv  ==> DownloadVideo
-bool: md  ==> MonogramDogfood
-int:  cp  ==> ColorProfile
-bool: sm  ==> StripMetadata
-int:  cv  ==> FaceCropVersion
-```
-
-> Reference:
-> * https://stackoverflow.com/questions/25148567/list-of-all-the-app-engine-images-service-get-serving-url-uri-options
-> * https://medium.com/google-cloud/uploading-resizing-and-serving-images-with-google-cloud-platform-ca9631a2c556
+원 프로젝트 [albertcht/python-gcs-image](https://github.com/albertcht/python-gcs-image)의
+[MIT 라이선스](LICENSE)를 유지한다.

@@ -1,13 +1,6 @@
-api_version: 1
-runtime: python27
-threadsafe: true
+runtime: python314
+service: default
 
-libraries:
-- name: ssl
-  version: latest
-
-handlers:
-- url: /static
-  static_dir: static
-- url: /.*
-  script: main.app
+app_engine_bundled_services:
+  - images
+  - blobstore
